@@ -943,7 +943,7 @@ def kube_snapshot(cfg):
                 for h in re.findall(r"`([^`]+)`", host):
                     d["hosts"].append(h)
                     out["ingresses"].append({"host": h, "namespace": ns, "name": i["metadata"]["name"],
-                                             "kind": "IngressRoute", "tls": bool(spec.get("tls")),
+                                             "kind": "IngressRoute", "tls": isinstance(spec.get("tls"), dict),
                                              "secret": (spec.get("tls") or {}).get("secretName"),
                                              "services": [f'{x.get("name")}:{x.get("port")}' for x in route.get("services", [])],
                                              "entrypoints": spec.get("entryPoints"),
@@ -1446,10 +1446,13 @@ class Collector:
                 nodes[nid]["status"] = "idle"
             for kn in d["nodes"] or [k["nodes"][0]["name"]]:
                 links[("k8s-node-" + kn, nid)] = {"source": "k8s-node-" + kn, "target": nid, "kind": "k8s"}
-        for ing in k.get("ingresses", []):
+        for ing in sorted(k.get("ingresses", []), key=lambda x: (not x["tls"], not x.get("secret"))):
             iid = "ing-" + ing["host"]
+            obj = f'{ing["kind"]} {ing["namespace"]}/{ing["name"]}'
             if iid in nodes:  # same host in several objects: merge
-                nodes[iid]["objects"].append(f'{ing["kind"]} {ing["namespace"]}/{ing["name"]}'); continue
+                if obj not in nodes[iid]["objects"]:
+                    nodes[iid]["objects"].append(obj)
+                continue
             cert = self.cache.get(("cert", ing["host"]), 1800, cert_check, ing["host"]) if ing["tls"] and not self.args.demo else None
             if not ing["tls"]:
                 st, why = "down", "no TLS configured"
@@ -1463,7 +1466,7 @@ class Collector:
                 st, why = "up", f'valid, {cert["days_left"]} days left'
             nodes[iid] = dict(ing, id=iid, label=ing["host"], type="k8s-ingress", zone="k8s", source="kubectl",
                               os="k8s", status=st, cert=cert, reason=why,
-                              objects=[f'{ing["kind"]} {ing["namespace"]}/{ing["name"]}'])
+                              objects=[obj])
 
     def demo(self, nodes, links, now):
         t = now - self.t0

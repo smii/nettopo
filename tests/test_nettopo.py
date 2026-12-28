@@ -616,6 +616,42 @@ class Reads(unittest.TestCase):
             found = server.kube_snapshot({"in_cluster": False})["ingresses"]
         self.assertEqual([(i["host"], i["middlewares"]) for i in found], [("blog.example.org", "x-lan-only")])
 
+    def test_ingressroute_empty_tls_and_merge(self):
+        items = {"get nodes ": [{"metadata": {"name": "n1"}}], "get ingressroutes.traefik.io ": [
+            {"metadata": {"namespace": "app", "name": "app-http"}, "spec": {"entryPoints": ["web"], "routes": [
+                {"match": "Host(`app.example.org`)"}]}},
+            {"metadata": {"namespace": "app", "name": "app-https"}, "spec": {"entryPoints": ["websecure"], "tls": {}, "routes": [
+                {"match": "Host(`app.example.org`)"},
+                {"match": "Host(`app.example.org`) && PathPrefix(`/api`)"}]}},
+            {"metadata": {"namespace": "app", "name": "app-secret"}, "spec": {"tls": {"secretName": "app-cert"}, "routes": [
+                {"match": "Host(`sec.example.org`)"}]}},
+            {"metadata": {"namespace": "app", "name": "plain"}, "spec": {"tls": None, "routes": [
+                {"match": "Host(`plain.example.org`)"}]}}]}
+        fake = lambda cmd, timeout=10: json.dumps({"items": next((v for k, v in items.items() if k in cmd), [])})
+        with mock.patch.object(server, "sh", fake):
+            snap = server.kube_snapshot({"in_cluster": False})
+        self.assertEqual([(i["host"], i["tls"], i["secret"]) for i in snap["ingresses"]], [
+            ("app.example.org", False, None),
+            ("app.example.org", True, None),
+            ("app.example.org", True, None),
+            ("sec.example.org", True, "app-cert"),
+            ("plain.example.org", False, None),
+        ])
+        with tempfile.TemporaryDirectory() as d:
+            c = os.path.join(d, "t.json")
+            write(c, json.dumps({"kubernetes": {"enabled": True}}))
+            col = server.Collector(SimpleNamespace(config=c, state=os.path.join(d, "k.json"), demo=False, no_discover=True, interval=2))
+            col.cache.refresh = lambda *a: None
+            col.cache.peek = lambda k: snap if k == "kube" else None
+            col.cache.get = lambda k, ttl, fn, *a: snap if k == "kube" else (
+                {"ok": True, "days_left": 60, "issuer": "CA", "not_after": "2027-01-01"} if isinstance(k, tuple) and k[0] == "cert" else None
+            )
+            ing_nodes = {n["host"]: n for n in col.build()["nodes"] if n["type"] == "k8s-ingress"}
+        self.assertEqual((ing_nodes["app.example.org"]["tls"], ing_nodes["app.example.org"]["status"]), (True, "up"))
+        self.assertEqual(ing_nodes["app.example.org"]["objects"], ["IngressRoute app/app-https", "IngressRoute app/app-http"])
+        self.assertEqual((ing_nodes["sec.example.org"]["tls"], ing_nodes["sec.example.org"]["secret"]), (True, "app-cert"))
+        self.assertEqual((ing_nodes["plain.example.org"]["tls"], ing_nodes["plain.example.org"]["status"]), (False, "down"))
+
 
 class Viewers(unittest.TestCase):
     def test_a_stuck_browser_holds_up_nobody(self):
